@@ -23,6 +23,7 @@ internal static class Program
 public class HealthBenchmarks
 {
     private const int BurstSize = 8;
+    private const int TransitionBatchSize = 100;
     private static readonly TimeSpan ReactivationPeriod = TimeSpan.FromMinutes(1);
     private IHost _host = null!;
     private TestServer _server = null!;
@@ -32,7 +33,7 @@ public class HealthBenchmarks
     private ManualTimeProvider _manualTimeProvider = null!;
     private ClusterState _cluster = null!;
     private DestinationState _sameStateDestination = null!;
-    private DestinationState _transitionDestination = null!;
+    private DestinationState[] _transitionDestinations = null!;
     private DestinationState _expirationDestination = null!;
     private DestinationState _disposeDestination = null!;
 
@@ -74,7 +75,7 @@ public class HealthBenchmarks
 
         _cluster = new ClusterState("direct");
         _sameStateDestination = CreateDestination("same-state");
-        _transitionDestination = CreateDestination("transition");
+        _transitionDestinations = Enumerable.Range(0, TransitionBatchSize).Select(i => CreateDestination($"transition{i}")).ToArray();
         _expirationDestination = CreateDestination("expiration");
         _disposeDestination = CreateDestination("dispose");
         _updater = new DestinationHealthUpdater(TimeProvider.System, new NoOpClusterDestinationsUpdater(), NullLogger<DestinationHealthUpdater>.Instance);
@@ -107,11 +108,15 @@ public class HealthBenchmarks
     public Task SameHealthStateUpdaterCall()
         => _updater.SetPassiveAsync(_cluster, _sameStateDestination, DestinationHealth.Healthy, ReactivationPeriod);
 
-    [Benchmark]
-    public async Task UnhealthyToHealthyWithTimerCancellation()
+    [Benchmark(OperationsPerInvoke = TransitionBatchSize)]
+    public async Task UnhealthyToHealthySchedulerCycle()
     {
-        await _updater.SetPassiveAsync(_cluster, _transitionDestination, DestinationHealth.Unhealthy, ReactivationPeriod);
-        await _updater.SetPassiveAsync(_cluster, _transitionDestination, DestinationHealth.Healthy, ReactivationPeriod);
+        using var updater = new DestinationHealthUpdater(TimeProvider.System, new NoOpClusterDestinationsUpdater(), NullLogger<DestinationHealthUpdater>.Instance);
+        foreach (var destination in _transitionDestinations)
+        {
+            await updater.SetPassiveAsync(_cluster, destination, DestinationHealth.Unhealthy, ReactivationPeriod);
+            await updater.SetPassiveAsync(_cluster, destination, DestinationHealth.Healthy, ReactivationPeriod);
+        }
     }
 
     [Benchmark]

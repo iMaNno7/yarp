@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   linux:
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -26,6 +27,7 @@ jobs:
           if-no-files-found: warn
 
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') }}
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -42,6 +44,7 @@ jobs:
           if-no-files-found: warn
 
   macos:
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') }}
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -58,6 +61,7 @@ jobs:
           if-no-files-found: warn
 
   baseline:
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,7 +110,7 @@ jobs:
           sudo apt-get install -y clang zlib1g-dev
       - name: Install repository-pinned .NET SDK
         working-directory: yarp
-        run: ./eng/common/dotnet-install.sh -version 12.0.100-alpha.1.26555.106 -dotnetpath "$RUNNER_TEMP/dotnet"
+        run: ./eng/common/dotnet-install.sh -version 12.0.100-alpha.1.26555.106 -runtime sdk -dotnetpath "$RUNNER_TEMP/dotnet"
       - name: Configure official public package feeds
         run: |
           cat > "$RUNNER_TEMP/NuGet.Config" <<'EOF'
@@ -384,24 +388,25 @@ jobs:
           </configuration>
           EOF
       - name: Prepare identical upstream and patched benchmark projects
-        env:
-          SDK_VERSION: 12.0.100-alpha.1.26555.106
         run: |
-          cp -R validation/.validation/HealthBenchmarks "$RUNNER_TEMP/bench-upstream"
-          cp -R validation/.validation/HealthBenchmarks "$RUNNER_TEMP/bench-patched"
-          printf '{"sdk":{"version":"%s"}}\n' "$SDK_VERSION" > "$RUNNER_TEMP/bench-upstream/global.json"
-          printf '{"sdk":{"version":"%s"}}\n' "$SDK_VERSION" > "$RUNNER_TEMP/bench-patched/global.json"
+          mkdir -p upstream/.validation patched/.validation
+          cp -R validation/.validation/HealthBenchmarks upstream/.validation/
+          cp -R validation/.validation/HealthBenchmarks patched/.validation/
       - name: Restore and build the upstream benchmark
-        working-directory: ${{ runner.temp }}/bench-upstream
+        working-directory: upstream/.validation/HealthBenchmarks
         run: dotnet restore HealthBenchmarks.csproj -p:YarpRoot=${{ github.workspace }}/upstream --configfile "$RUNNER_TEMP/NuGet.Config"
       - name: Measure upstream baseline
-        working-directory: ${{ runner.temp }}/bench-upstream
+        working-directory: upstream/.validation/HealthBenchmarks
+        env:
+          YarpRoot: ${{ github.workspace }}/upstream
         run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/upstream -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-upstream"
       - name: Restore and build the patched benchmark
-        working-directory: ${{ runner.temp }}/bench-patched
+        working-directory: patched/.validation/HealthBenchmarks
         run: dotnet restore HealthBenchmarks.csproj -p:YarpRoot=${{ github.workspace }}/patched --configfile "$RUNNER_TEMP/NuGet.Config"
       - name: Measure patched implementation
-        working-directory: ${{ runner.temp }}/bench-patched
+        working-directory: patched/.validation/HealthBenchmarks
+        env:
+          YarpRoot: ${{ github.workspace }}/patched
         run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/patched -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-patched"
       - uses: actions/upload-artifact@v4
         if: always()
