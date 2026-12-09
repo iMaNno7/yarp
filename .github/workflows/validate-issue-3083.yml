@@ -457,6 +457,7 @@ jobs:
                   means = []
               if len(rows) != 7 or len(means) != 7 or not all(math.isfinite(mean) for mean in means):
                   raise SystemExit(f"Invalid {name} benchmark report: expected 7 finite results, found {len(rows)} rows")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
