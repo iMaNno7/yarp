@@ -452,7 +452,7 @@ jobs:
               with path.open(newline="") as report:
                   rows = list(csv.DictReader(report))
               try:
-              means = [float(row["Mean"].replace(",", "").split()[0]) for row in rows]
+                  means = [float(row["Mean"].replace(",", "").split()[0]) for row in rows]
               except (KeyError, ValueError, IndexError):
                   means = []
               if len(rows) != 7 or len(means) != 7 or not all(math.isfinite(mean) for mean in means):
