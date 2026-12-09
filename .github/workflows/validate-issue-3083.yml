@@ -64,15 +64,12 @@ jobs:
         include:
           - id: linux
             os: ubuntu-latest
-            shell: bash
             command: ./eng/common/cibuild.sh --configuration Release --prepareMachine
           - id: windows
             os: windows-2022
-            shell: cmd
-            command: eng\common\cibuild.cmd -configuration Release -prepareMachine
+            command: cmd.exe /c eng\common\cibuild.cmd -configuration Release -prepareMachine
           - id: macos
             os: macos-latest
-            shell: bash
             command: ./eng/common/cibuild.sh --configuration Release --prepareMachine
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -83,7 +80,6 @@ jobs:
           ref: ce1321f907765e2b7ea768b806d5192b06b9d1da
       - name: Run official upstream build and test workflow
         run: ${{ matrix.command }}
-        shell: ${{ matrix.shell }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
