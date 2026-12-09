@@ -529,14 +529,17 @@ jobs:
           reports = sorted(Path(os.environ["STRESS_RESULTS"]).glob("stress-*.trx"))
           if len(reports) != 50:
               raise SystemExit(f"Expected 50 stressed TRX reports, found {len(reports)}")
-          totals = {key: 0 for key in ("passed", "failed", "notExecuted")}
-          for report in reports:
+          def counts(report):
               counters = ET.parse(report).getroot().find(".//{*}Counters")
-              for key in totals:
-                  totals[key] += int(counters.get(key, 0))
-          print(f"stressedRuns={len(reports)} passed={totals['passed']} failed={totals['failed']} notExecuted={totals['notExecuted']}")
-          if totals != {"passed": 100, "failed": 0, "notExecuted": 0}:
-              raise SystemExit(f"Unexpected stress test results: {totals}")
+              return {key: int(counters.get(key, 0)) for key in ("total", "passed", "failed", "notExecuted")}
+          expected = counts(Path(os.environ["STRESS_RESULTS"]) / "initial.trx")
+          if expected["failed"] or expected["notExecuted"] or expected["passed"] == 0:
+              raise SystemExit(f"Unexpected initial regression test results: {expected}")
+          for report in reports:
+              actual = counts(report)
+              if actual != expected:
+                  raise SystemExit(f"Unexpected results in {report.name}: expected {expected}, found {actual}")
+          print(f"stressedRuns={len(reports)} testsPerRun={expected['total']} passed={expected['passed'] * len(reports)} failed=0 notExecuted=0")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
