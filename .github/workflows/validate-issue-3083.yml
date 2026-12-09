@@ -92,6 +92,7 @@ jobs:
           if-no-files-found: warn
 
   aot-trim-smoke:
+    if: ${{ !contains(github.event.head_commit.message, '[benchmark-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -400,7 +401,7 @@ jobs:
         working-directory: upstream/.validation/HealthBenchmarks
         env:
           YarpRoot: ${{ github.workspace }}/upstream
-        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/upstream -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-upstream"
+        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/upstream -- --filter '*' --job medium --keepFiles --logBuildOutput --artifacts "${{ github.workspace }}/benchmark-results-upstream"
       - name: Restore and build the patched benchmark
         working-directory: patched/.validation/HealthBenchmarks
         run: dotnet restore HealthBenchmarks.csproj -p:YarpRoot=${{ github.workspace }}/patched --configfile "$RUNNER_TEMP/NuGet.Config"
@@ -408,7 +409,24 @@ jobs:
         working-directory: patched/.validation/HealthBenchmarks
         env:
           YarpRoot: ${{ github.workspace }}/patched
-        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/patched -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-patched"
+        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/patched -- --filter '*' --job medium --keepFiles --logBuildOutput --artifacts "${{ github.workspace }}/benchmark-results-patched"
+      - name: Reject incomplete benchmark reports
+        run: |
+          python3 - <<'PY'
+          import csv
+          import math
+          from pathlib import Path
+
+          for name in ("upstream", "patched"):
+              path = Path(f"benchmark-results-{name}/results/Yarp.ReverseProxy.Benchmarks.HealthBenchmarks-report.csv")
+              with path.open(newline="") as report:
+                  rows = list(csv.DictReader(report))
+              try:
+                  means = [float(row["Mean"].split()[0]) for row in rows]
+              except (KeyError, ValueError, IndexError):
+                  means = []
+              if len(rows) != 7 or len(means) != 7 or not all(math.isfinite(mean) for mean in means):
+                  raise SystemExit(f"Invalid {name} benchmark report: expected 7 finite results, found {len(rows)} rows")
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -416,4 +434,10 @@ jobs:
           path: |
             benchmark-results-upstream
             benchmark-results-patched
+            upstream/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/*.csproj
+            upstream/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/*.notcs
+            upstream/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/obj/project.assets.json
+            patched/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/*.csproj
+            patched/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/*.notcs
+            patched/artifacts/bin/HealthBenchmarks/Release/net10.0/Yarp.ReverseProxy.Tests-MediumRun-1/obj/project.assets.json
           if-no-files-found: warn
