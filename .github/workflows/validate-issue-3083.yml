@@ -44,7 +44,7 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') || contains(github.event.head_commit.message, '[macos-only]') }}
+    if: ${{ (!contains(github.event.head_commit.message, '[validation-only]') && !contains(github.event.head_commit.message, '[baseline-macos-only]')) || contains(github.event.head_commit.message, '[macos-only]') }}
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -89,7 +89,7 @@ jobs:
           if-no-files-found: warn
 
   baseline-macos:
-    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') || contains(github.event.head_commit.message, '[macos-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') || contains(github.event.head_commit.message, '[macos-only]') || contains(github.event.head_commit.message, '[baseline-macos-only]') }}
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -107,7 +107,7 @@ jobs:
           if-no-files-found: warn
 
   aot-trim-smoke:
-    if: ${{ !contains(github.event.head_commit.message, '[benchmark-only]') && !contains(github.event.head_commit.message, '[stress-only]') && (!contains(github.event.head_commit.message, '[macos-only]') || contains(github.event.head_commit.message, '[aot-only]')) }}
+    if: ${{ !contains(github.event.head_commit.message, '[benchmark-only]') && !contains(github.event.head_commit.message, '[stress-only]') && !contains(github.event.head_commit.message, '[baseline-macos-only]') && (!contains(github.event.head_commit.message, '[macos-only]') || contains(github.event.head_commit.message, '[aot-only]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -370,7 +370,7 @@ jobs:
         run: ${{ runner.temp }}/YarpAotPublish/YarpAotSmoke
 
   performance:
-    if: ${{ !contains(github.event.head_commit.message, '[aot-only]') && !contains(github.event.head_commit.message, '[macos-only]') && !contains(github.event.head_commit.message, '[stress-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[aot-only]') && !contains(github.event.head_commit.message, '[macos-only]') && !contains(github.event.head_commit.message, '[stress-only]') && !contains(github.event.head_commit.message, '[baseline-macos-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -505,20 +505,21 @@ jobs:
       - name: Repeat concurrency tests under CPU contention
         env:
           DOTNET_ROOT: ${{ runner.temp }}/dotnet
-          TEST_FILTER: FullyQualifiedName~SetPassiveAsync_ConcurrentTransitions|FullyQualifiedName~SetPassiveAsync_ExpiredReactivation_DoesNotResetLaterUnhealthyState
+          TEST_CLASS: Yarp.ReverseProxy.Health.Tests.DestinationHealthUpdaterTests
           STRESS_RESULTS: ${{ runner.temp }}/stress-results
         run: |
           dotnet="$RUNNER_TEMP/dotnet/dotnet"
           project=test/ReverseProxy.Tests/Yarp.ReverseProxy.Tests.csproj
-          common=("$project" --configuration Release --framework net12.0 -p:TargetFrameworks=net12.0 -p:TargetFramework=net12.0 --no-restore --filter "$TEST_FILTER")
-          "$dotnet" test "${common[@]}" --logger "trx;LogFileName=initial.trx" --results-directory "$STRESS_RESULTS" > "$RUNNER_TEMP/initial-test.log" 2>&1 || { cat "$RUNNER_TEMP/initial-test.log"; exit 1; }
+          common=("$project" --configuration Release --framework net12.0 -p:TargetFrameworks=net12.0 -p:TargetFramework=net12.0 --no-restore)
+          test_args=(-- --filter-class "$TEST_CLASS" --report-trx --results-directory "$STRESS_RESULTS")
+          "$dotnet" test "${common[@]}" "${test_args[@]}" --report-trx-filename initial.trx > "$RUNNER_TEMP/initial-test.log" 2>&1 || { cat "$RUNNER_TEMP/initial-test.log"; exit 1; }
           pids=()
           for _ in $(seq 1 "$(nproc)"); do yes > /dev/null & pids+=("$!"); done
           cleanup() { kill "${pids[@]}" 2>/dev/null || true; }
           trap cleanup EXIT
           for i in $(seq -w 1 50); do
             log="$RUNNER_TEMP/stress-$i.log"
-            "$dotnet" test "${common[@]}" --no-build --logger "trx;LogFileName=stress-$i.trx" --results-directory "$STRESS_RESULTS" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            "$dotnet" test "${common[@]}" --no-build "${test_args[@]}" --report-trx-filename "stress-$i.trx" > "$log" 2>&1 || { cat "$log"; exit 1; }
           done
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
