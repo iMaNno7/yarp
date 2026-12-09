@@ -1,0 +1,417 @@
+name: issue-3083-validation
+
+on:
+  push:
+    branches:
+      - validation/3083-cross-platform-aot
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 442bd0b715188f538205ff37d4286d53c2e0e92e
+      - name: Run official Linux build and test workflow
+        run: ./eng/common/cibuild.sh --configuration Release --prepareMachine
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-test-results
+          path: artifacts/TestResults/Release/
+          if-no-files-found: warn
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 442bd0b715188f538205ff37d4286d53c2e0e92e
+      - name: Run official Windows build and test workflow
+        run: eng\common\cibuild.cmd -configuration Release -prepareMachine
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: artifacts/TestResults/Release/
+          if-no-files-found: warn
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 442bd0b715188f538205ff37d4286d53c2e0e92e
+      - name: Run official macOS build and test workflow
+        run: ./eng/common/cibuild.sh --configuration Release --prepareMachine
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-test-results
+          path: artifacts/TestResults/Release/
+          if-no-files-found: warn
+
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux
+            os: ubuntu-latest
+            shell: bash
+            command: ./eng/common/cibuild.sh --configuration Release --prepareMachine
+          - id: windows
+            os: windows-2022
+            shell: cmd
+            command: eng\common\cibuild.cmd -configuration Release -prepareMachine
+          - id: macos
+            os: macos-latest
+            shell: bash
+            command: ./eng/common/cibuild.sh --configuration Release --prepareMachine
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: dotnet/yarp
+          ref: ce1321f907765e2b7ea768b806d5192b06b9d1da
+      - name: Run official upstream build and test workflow
+        run: ${{ matrix.command }}
+        shell: ${{ matrix.shell }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-${{ matrix.id }}-test-results
+          path: artifacts/TestResults/Release/
+          if-no-files-found: warn
+
+  aot-trim-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [upstream, patched]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.source == 'upstream' && 'dotnet/yarp' || 'iMaNno7/yarp' }}
+          ref: ${{ matrix.source == 'upstream' && 'ce1321f907765e2b7ea768b806d5192b06b9d1da' || '442bd0b715188f538205ff37d4286d53c2e0e92e' }}
+          path: yarp
+      - name: Install Linux NativeAOT prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+      - name: Install repository-pinned .NET SDK
+        working-directory: yarp
+        run: ./eng/common/dotnet-install.sh -version 12.0.100-alpha.1.26555.106 -dotnetpath "$RUNNER_TEMP/dotnet"
+      - name: Configure official public package feeds
+        run: |
+          cat > "$RUNNER_TEMP/NuGet.Config" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="dotnet-eng" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-eng/nuget/v3/index.json" />
+              <add key="dotnet-public" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json" />
+              <add key="dotnet-tools" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-tools/nuget/v3/index.json" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+          </configuration>
+          EOF
+      - name: Restore and run .NET 12 AOT compatibility analysis
+        working-directory: yarp
+        run: |
+          "$RUNNER_TEMP/dotnet/dotnet" restore src/ReverseProxy/Yarp.ReverseProxy.csproj \
+            -p:TargetFrameworks=net12.0 -p:TargetFramework=net12.0 \
+            --configfile "$RUNNER_TEMP/NuGet.Config"
+          "$RUNNER_TEMP/dotnet/dotnet" build src/ReverseProxy/Yarp.ReverseProxy.csproj \
+            --configuration Release --no-restore \
+            -p:TargetFrameworks=net12.0 -p:TargetFramework=net12.0
+      - name: Create AOT smoke application
+        env:
+          YARP_ROOT: ${{ github.workspace }}/yarp
+          SMOKE_ROOT: ${{ runner.temp }}/YarpAotSmoke
+        run: |
+          mkdir -p "$SMOKE_ROOT"
+          cat > "$SMOKE_ROOT/YarpAotSmoke.csproj" <<EOF
+          <Project Sdk="Microsoft.NET.Sdk.Web">
+            <PropertyGroup>
+              <TargetFramework>net10.0</TargetFramework>
+              <Nullable>enable</Nullable>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <PublishAot>true</PublishAot>
+              <PublishTrimmed>true</PublishTrimmed>
+              <TrimMode>full</TrimMode>
+            </PropertyGroup>
+            <ItemGroup>
+              <ProjectReference Include="$YARP_ROOT/src/ReverseProxy/Yarp.ReverseProxy.csproj" />
+            </ItemGroup>
+          </Project>
+          EOF
+          cat > "$SMOKE_ROOT/Program.cs" <<'EOF'
+          using System.Collections.Generic;
+          using System.Diagnostics;
+          using System.Net;
+          using Microsoft.AspNetCore.Hosting.Server;
+          using Microsoft.AspNetCore.Hosting.Server.Features;
+          using Microsoft.AspNetCore.Http;
+          using Microsoft.Extensions.DependencyInjection;
+          using Microsoft.Extensions.Hosting;
+          using Yarp.ReverseProxy;
+          using Yarp.ReverseProxy.Configuration;
+          using Yarp.ReverseProxy.Health;
+          using Yarp.ReverseProxy.Management;
+          using Yarp.ReverseProxy.Model;
+
+          var holdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+          var releaseHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+          var backendBuilder = WebApplication.CreateBuilder();
+          backendBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+          var backend = backendBuilder.Build();
+          backend.MapGet("/{**path}", async (HttpContext context) =>
+          {
+              switch (context.Request.Query["mode"])
+              {
+                  case "hold":
+                      holdStarted.TrySetResult();
+                      await releaseHold.Task;
+                      await context.Response.WriteAsync("ok");
+                      break;
+                  case "fail":
+                      context.Abort();
+                      break;
+                  default:
+                      await context.Response.WriteAsync("ok");
+                      break;
+              }
+          });
+          await backend.StartAsync();
+          var destinationAddress = GetAddress(backend);
+
+          var proxyBuilder = WebApplication.CreateBuilder();
+          proxyBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+          proxyBuilder.Services.Configure<TransportFailureRateHealthPolicyOptions>(options =>
+          {
+              options.DetectionWindowSize = TimeSpan.FromSeconds(8);
+              options.MinimalTotalCountThreshold = 10;
+              options.DefaultFailureRateLimit = 0.92;
+          });
+          proxyBuilder.Services.AddReverseProxy().LoadFromMemory(
+              new[] { new RouteConfig { RouteId = "route", ClusterId = "cluster", Match = new RouteMatch { Path = "/{**catchall}" } } },
+              new[]
+              {
+                  new ClusterConfig
+                  {
+                      ClusterId = "cluster",
+                      Destinations = new Dictionary<string, DestinationConfig>
+                      {
+                          ["destination"] = new DestinationConfig { Address = destinationAddress }
+                      },
+                      HealthCheck = new HealthCheckConfig
+                      {
+                          AvailableDestinationsPolicy = HealthCheckConstants.AvailableDestinations.HealthyAndUnknown,
+                          Passive = new PassiveHealthCheckConfig
+                          {
+                              Enabled = true,
+                              ReactivationPeriod = TimeSpan.FromSeconds(10)
+                          }
+                      }
+                  }
+              });
+          var proxy = proxyBuilder.Build();
+          proxy.MapReverseProxy();
+          await proxy.StartAsync();
+
+          using var client = new HttpClient();
+          var proxyAddress = GetAddress(proxy);
+          var heldRequest = client.GetAsync($"{proxyAddress}/probe?mode=hold");
+          await holdStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+          for (var i = 0; i < 10; i++)
+          {
+              using var response = await client.GetAsync($"{proxyAddress}/probe?mode=fail");
+              Require(response.StatusCode == HttpStatusCode.BadGateway, $"Expected 502 for failure {i}, got {(int)response.StatusCode}.");
+          }
+
+          var lookup = proxy.Services.GetRequiredService<IProxyStateLookup>();
+          await WaitForHealthAsync(lookup, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(10));
+          await Task.Delay(TimeSpan.FromSeconds(6));
+
+          releaseHold.TrySetResult();
+          using (var response = await heldRequest)
+          {
+              Require(response.StatusCode == HttpStatusCode.OK, $"Expected 200 from delayed success, got {(int)response.StatusCode}.");
+          }
+          await WaitForHealthAsync(lookup, DestinationHealth.Healthy, TimeSpan.FromSeconds(10));
+          await WaitForAvailabilityAsync(lookup, true, TimeSpan.FromSeconds(10));
+
+          for (var i = 0; i < 2; i++)
+          {
+              using var response = await client.GetAsync($"{proxyAddress}/probe?mode=fail");
+              Require(response.StatusCode == HttpStatusCode.BadGateway, $"Expected 502 after recovery, got {(int)response.StatusCode}.");
+          }
+
+          await WaitForHealthAsync(lookup, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(10));
+          await WaitForAvailabilityAsync(lookup, false, TimeSpan.FromSeconds(10));
+          await Task.Delay(TimeSpan.FromSeconds(5));
+          var afterOldDeadline = GetHealth(lookup);
+          if (afterOldDeadline != DestinationHealth.Unhealthy)
+          {
+              if (Environment.GetEnvironmentVariable("EXPECT_EARLY_REACTIVATION") == "true" && afterOldDeadline == DestinationHealth.Unknown)
+              {
+                  Console.WriteLine("EXPECTED BASELINE: the old timer reactivated the later unhealthy state early.");
+                  await proxy.StopAsync();
+                  await backend.StopAsync();
+                  return;
+              }
+              throw new InvalidOperationException($"The later unhealthy state was reactivated early: {afterOldDeadline}.");
+          }
+          await WaitForHealthAsync(lookup, DestinationHealth.Unknown, TimeSpan.FromSeconds(10));
+          await WaitForAvailabilityAsync(lookup, true, TimeSpan.FromSeconds(10));
+
+          await proxy.StopAsync();
+          await backend.StopAsync();
+          Console.WriteLine("PASS: published YARP app exercised unhealthy -> healthy -> unhealthy -> timed reactivation.");
+
+          static string GetAddress(WebApplication app) =>
+              app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+
+          static DestinationHealth GetHealth(IProxyStateLookup lookup)
+          {
+              if (!lookup.TryGetCluster("cluster", out var cluster))
+              {
+                  throw new InvalidOperationException("Cluster was not loaded.");
+              }
+              return cluster.Destinations["destination"].Health.Passive;
+          }
+
+          static async Task WaitForHealthAsync(IProxyStateLookup lookup, DestinationHealth expected, TimeSpan timeout)
+          {
+              var timer = Stopwatch.StartNew();
+              while (timer.Elapsed < timeout)
+              {
+                  if (GetHealth(lookup) == expected)
+                  {
+                      return;
+                  }
+                  await Task.Delay(25);
+              }
+              throw new TimeoutException($"Timed out waiting for passive health {expected}; observed {GetHealth(lookup)}.");
+          }
+
+          static async Task WaitForAvailabilityAsync(IProxyStateLookup lookup, bool expected, TimeSpan timeout)
+          {
+              var timer = Stopwatch.StartNew();
+              while (timer.Elapsed < timeout)
+              {
+                  if (lookup.TryGetCluster("cluster", out var cluster) && (cluster.DestinationsState.AvailableDestinations.Count > 0) == expected)
+                  {
+                      return;
+                  }
+                  await Task.Delay(25);
+              }
+              throw new TimeoutException($"Timed out waiting for destination availability {expected}.");
+          }
+
+          static void Require(bool condition, string message)
+          {
+              if (!condition)
+              {
+                  throw new InvalidOperationException(message);
+              }
+          }
+          EOF
+      - name: Restore AOT runtime packs from official feeds
+        working-directory: yarp
+        env:
+          SMOKE_ROOT: ${{ runner.temp }}/YarpAotSmoke
+        run: |
+          "$RUNNER_TEMP/dotnet/dotnet" restore "$SMOKE_ROOT/YarpAotSmoke.csproj" \
+            --runtime linux-x64 -p:PublishAot=true -p:PublishTrimmed=true \
+            --configfile "$RUNNER_TEMP/NuGet.Config"
+      - name: Publish trimmed NativeAOT app
+        working-directory: yarp
+        env:
+          SMOKE_ROOT: ${{ runner.temp }}/YarpAotSmoke
+        run: |
+          "$RUNNER_TEMP/dotnet/dotnet" publish "$SMOKE_ROOT/YarpAotSmoke.csproj" \
+            --configuration Release --runtime linux-x64 --self-contained true --no-restore \
+            -p:PublishAot=true -p:PublishTrimmed=true -p:TrimMode=full \
+            --output "$RUNNER_TEMP/YarpAotPublish"
+      - name: Run NativeAOT passive-health smoke test
+        env:
+          EXPECT_EARLY_REACTIVATION: ${{ matrix.source == 'upstream' && 'true' || 'false' }}
+        run: ${{ runner.temp }}/YarpAotPublish/YarpAotSmoke
+
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: validation/3083-cross-platform-aot
+          path: validation
+      - uses: actions/checkout@v4
+        with:
+          repository: dotnet/yarp
+          ref: ce1321f907765e2b7ea768b806d5192b06b9d1da
+          path: upstream
+      - uses: actions/checkout@v4
+        with:
+          repository: iMaNno7/yarp
+          ref: 442bd0b715188f538205ff37d4286d53c2e0e92e
+          path: patched
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: validation/global.json
+          dotnet-runtime: 10.0.15
+      - name: Configure official public package feeds
+        run: |
+          cat > "$RUNNER_TEMP/NuGet.Config" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="dotnet-eng" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-eng/nuget/v3/index.json" />
+              <add key="dotnet-public" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-public/nuget/v3/index.json" />
+              <add key="dotnet-tools" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-tools/nuget/v3/index.json" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+          </configuration>
+          EOF
+      - name: Prepare identical upstream and patched benchmark projects
+        env:
+          SDK_VERSION: 12.0.100-alpha.1.26555.106
+        run: |
+          cp -R validation/.validation/HealthBenchmarks "$RUNNER_TEMP/bench-upstream"
+          cp -R validation/.validation/HealthBenchmarks "$RUNNER_TEMP/bench-patched"
+          printf '{"sdk":{"version":"%s"}}\n' "$SDK_VERSION" > "$RUNNER_TEMP/bench-upstream/global.json"
+          printf '{"sdk":{"version":"%s"}}\n' "$SDK_VERSION" > "$RUNNER_TEMP/bench-patched/global.json"
+      - name: Restore and build the upstream benchmark
+        working-directory: ${{ runner.temp }}/bench-upstream
+        run: dotnet restore HealthBenchmarks.csproj -p:YarpRoot=${{ github.workspace }}/upstream --configfile "$RUNNER_TEMP/NuGet.Config"
+      - name: Measure upstream baseline
+        working-directory: ${{ runner.temp }}/bench-upstream
+        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/upstream -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-upstream"
+      - name: Restore and build the patched benchmark
+        working-directory: ${{ runner.temp }}/bench-patched
+        run: dotnet restore HealthBenchmarks.csproj -p:YarpRoot=${{ github.workspace }}/patched --configfile "$RUNNER_TEMP/NuGet.Config"
+      - name: Measure patched implementation
+        working-directory: ${{ runner.temp }}/bench-patched
+        run: dotnet run --configuration Release --no-restore -p:YarpRoot=${{ github.workspace }}/patched -- --filter '*' --job medium --artifacts "${{ github.workspace }}/benchmark-results-patched"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue-3083-performance-results
+          path: |
+            benchmark-results-upstream
+            benchmark-results-patched
+          if-no-files-found: warn
