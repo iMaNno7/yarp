@@ -44,7 +44,7 @@ jobs:
           if-no-files-found: warn
 
   macos:
-    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') || contains(github.event.head_commit.message, '[macos-only]') }}
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -72,9 +72,6 @@ jobs:
           - id: windows
             os: windows-2022
             command: cmd.exe /c eng\common\cibuild.cmd -configuration Release -prepareMachine
-          - id: macos
-            os: macos-latest
-            command: ./eng/common/cibuild.sh --configuration Release --prepareMachine
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -91,8 +88,26 @@ jobs:
           path: artifacts/TestResults/Release/
           if-no-files-found: warn
 
+  baseline-macos:
+    if: ${{ !contains(github.event.head_commit.message, '[validation-only]') || contains(github.event.head_commit.message, '[macos-only]') }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: dotnet/yarp
+          ref: ce1321f907765e2b7ea768b806d5192b06b9d1da
+      - name: Run official upstream build and test workflow
+        run: ./eng/common/cibuild.sh --configuration Release --prepareMachine
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-macos-test-results
+          path: artifacts/TestResults/Release/
+          if-no-files-found: warn
+
   aot-trim-smoke:
-    if: ${{ !contains(github.event.head_commit.message, '[benchmark-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[benchmark-only]') && !contains(github.event.head_commit.message, '[macos-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
@@ -338,6 +353,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/dotnet/dotnet" restore "$SMOKE_ROOT/YarpAotSmoke.csproj" \
             --runtime linux-x64 -p:PublishAot=true -p:PublishTrimmed=true \
+            -p:RuntimeFrameworkVersion=10.0.16 \
             --configfile "$RUNNER_TEMP/NuGet.Config"
       - name: Publish trimmed NativeAOT app
         working-directory: yarp
@@ -346,7 +362,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/dotnet/dotnet" publish "$SMOKE_ROOT/YarpAotSmoke.csproj" \
             --configuration Release --runtime linux-x64 --self-contained true --no-restore \
-            -p:PublishAot=true -p:PublishTrimmed=true -p:TrimMode=full \
+            -p:PublishAot=true -p:PublishTrimmed=true -p:TrimMode=full -p:RuntimeFrameworkVersion=10.0.16 \
             --output "$RUNNER_TEMP/YarpAotPublish"
       - name: Run NativeAOT passive-health smoke test
         env:
@@ -354,6 +370,7 @@ jobs:
         run: ${{ runner.temp }}/YarpAotPublish/YarpAotSmoke
 
   performance:
+    if: ${{ !contains(github.event.head_commit.message, '[aot-only]') && !contains(github.event.head_commit.message, '[macos-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
